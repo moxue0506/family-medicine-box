@@ -11,6 +11,15 @@ const HOST = process.env.HOST || '127.0.0.1'; // 默认只监听本机，靠 Ngi
 const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
 const ALLOW = (process.env.FAMILY_CODES || '').split(',').map(s => s.trim()).filter(Boolean);
 const MAX_BODY = 40 * 1024 * 1024; // 照片 base64 内嵌，40MB 上限
+const OCR_URL = process.env.OCR_URL || 'http://127.0.0.1:8788'; // 本机 RapidOCR 服务（deploy-ocr.sh 部署）
+let ocrOk = false, ocrCheckedAt = 0;
+function checkOcr() {
+  if (Date.now() - ocrCheckedAt < 30000) return;
+  ocrCheckedAt = Date.now();
+  const r = http.get(OCR_URL + '/health', { timeout: 2000 }, resp => { ocrOk = resp.statusCode === 200; resp.resume(); });
+  r.on('error', () => { ocrOk = false; });
+  r.on('timeout', () => { ocrOk = false; r.destroy(); });
+}
 
 fs.mkdirSync(DATA_DIR, { recursive: true });
 if (!ALLOW.length) console.warn('[警告] 未设置 FAMILY_CODES：任何知道地址的人都能用自创家庭码建空间。正式部署请设置。');
@@ -59,8 +68,8 @@ function send(res, code, obj) {
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') return send(res, 204, {});
-  if (url.pathname === '/api/health') return send(res, 200, { ok: true, service: 'family-medicine-box-sync', time: Date.now() });
-  if (url.pathname !== '/api/sync' || req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
+  if (url.pathname === '/api/health') { checkOcr(); return send(res, 200, { ok: true, service: 'family-medicine-box-sync', ocr: ocrOk, time: Date.now() }); }
+  if ((url.pathname !== '/api/sync' && url.pathname !== '/api/recognize') || req.method !== 'POST') return send(res, 404, { ok: false, error: 'not found' });
 
   let size = 0; const chunks = [];
   req.on('data', c => { size += c.length; if (size > MAX_BODY) { send(res, 413, { ok: false, error: '数据太大' }); req.destroy(); } else chunks.push(c); });
@@ -71,6 +80,22 @@ const server = http.createServer((req, res) => {
     const code = String(req.headers['x-family-code'] || body.familyCode || '').trim();
     if (code.length < 8) return send(res, 401, { ok: false, error: '家庭码至少 8 位' });
     if (ALLOW.length && !ALLOW.includes(code)) return send(res, 403, { ok: false, error: '家庭码不正确' });
+    if (url.pathname === '/api/recognize') {
+      if (!body.image) return send(res, 400, { ok: false, error: '缺少图片' });
+      const payload = JSON.stringify({ image: body.image });
+      const r = http.request(OCR_URL + '/recognize', { method: 'POST', timeout: 60000,
+        headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } }, resp => {
+        const cs = []; resp.on('data', c => cs.push(c));
+        resp.on('end', () => {
+          try { send(res, resp.statusCode, JSON.parse(Buffer.concat(cs).toString('utf8'))); }
+          catch { send(res, 502, { ok: false, error: 'OCR 服务返回异常' }); }
+        });
+      });
+      r.on('error', () => send(res, 503, { ok: false, error: '服务器识别服务未启动（请在服务器上运行 deploy-ocr.sh）' }));
+      r.on('timeout', () => { r.destroy(); send(res, 504, { ok: false, error: '服务器识别超时' }); });
+      r.end(payload);
+      return;
+    }
     const merged = mergeData(load(code), body.data || {});
     save(code, merged);
     send(res, 200, { ok: true, data: merged, serverTime: Date.now() });
