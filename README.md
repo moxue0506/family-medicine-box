@@ -40,3 +40,13 @@ KEYSTORE_PASSWORD=你的签名密码 bash build.sh
 ## 离线 OCR（v1.2 起）
 
 拍照/选图后用 Tesseract（Tesseract4Android 4.9.0，JitPack）+ chi_sim 中文模型离线识别，预填药名、规格、有效期、用法用量（只填空字段，需人工核对）。构建前把 AAR 放到 `deps/tesseract4android-4.9.0.aar`（https://jitpack.io/cz/adaptech/tesseract4android/tesseract4android/4.9.0/tesseract4android-4.9.0.aar）。
+
+## 服务器 OCR（v1.4 起，推荐）
+
+在同步服务器上部署 RapidOCR（中文检测/识别/方向分类，支持竖排药名），App 拍照优先走服务器识别、失败回退离线 OCR：
+
+```bash
+sudo bash server/deploy-ocr.sh
+```
+
+脚本自包含（内嵌 ocr_server.py 与新版 server.js），装 Python venv + rapidocr-onnxruntime、建 systemd 服务 `medicine-box-ocr`（127.0.0.1:8788，不对外）、更新同步服务新增 `POST /api/recognize`（家庭码校验后转发）。验证：`curl http://127.0.0.1:8787/api/health` 里 `ocr:true`。
