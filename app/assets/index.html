@@ -270,7 +270,7 @@ document.getElementById('filePick').addEventListener('change',e=>{
   const f=e.target.files[0];if(!f||!editing)return;
   const img=new Image(),url=URL.createObjectURL(f);
   img.onload=()=>{
-    const max=1280,scale=Math.min(1,max/Math.max(img.width,img.height));
+    const max=1600,scale=Math.min(1,max/Math.max(img.width,img.height));
     const cv=document.createElement('canvas');cv.width=Math.round(img.width*scale);cv.height=Math.round(img.height*scale);
     cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
     editing[photoTarget]=cv.toDataURL('image/jpeg',0.82);URL.revokeObjectURL(url);editMedRefresh();startOcr(photoTarget);
@@ -289,8 +289,12 @@ function startOcr(target){
 window.onOcrResult=function(id,text){
   const target=ocrPending[id];delete ocrPending[id];
   const st=document.getElementById('ocrStatus');if(!editing)return;
-  const filled=applyOcr(text||'',target);
-  if(st)st.textContent=filled.length?('✅ 已识别预填：'+filled.join('、')+'，请核对。'):'未识别到可用信息，请手动填写。';
+  text=text||'';
+  if(text.startsWith('__OCR_ERROR__:')){if(st)st.textContent='识别出错：'+text.slice(14)+'，请手动填写。';return}
+  const clean=text.replace(/\s+/g,' ').trim();
+  if(!clean){if(st)st.textContent='未识别到文字，请拍正、拍近、避免反光后重试，或手动填写。';return}
+  const filled=applyOcr(text,target);
+  if(st)st.textContent=(filled.length?('✅ 已识别预填：'+filled.join('、')+'，请核对。'):'识别到文字但没提取到可用信息，请手动填写。')+' 识别到：'+clean.slice(0,60)+(clean.length>60?'…':'');
 };
 function applyOcr(text,target){
   const filled=[];if(!text.trim())return filled;
@@ -298,9 +302,9 @@ function applyOcr(text,target){
   const norm=text.replace(/[：]/g,':').replace(/\s+/g,' ');
   // 有效期：优先关键词附近日期，否则取最晚合理日期
   const dates=[];
-  const re=/(20\d{2})\s*[-/.年]\s*(0?[1-9]|1[0-2])\s*(?:[-/.月]\s*(0?[1-9]|[12]\d|3[01])\s*日?)?/g;let dm;
+  const re=/(20\d{2})\s*[-/.年]\s*(1[0-2]|0?[1-9])\s*(?:[-/.月]\s*(3[01]|[12]\d|0?[1-9])\s*日?)?|(20\d{2})(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])/g;let dm;
   while((dm=re.exec(norm))!==null){
-    const y=+dm[1],mo=+dm[2],d=dm[3]?+dm[3]:new Date(y,mo,0).getDate();
+    const y=+(dm[1]||dm[4]),mo=+(dm[2]||dm[5]),dd=dm[3]||dm[6],d=dd?+dd:new Date(y,mo,0).getDate();
     const iso=y+'-'+String(mo).padStart(2,'0')+'-'+String(d).padStart(2,'0');
     const near=norm.slice(Math.max(0,dm.index-12),dm.index);
     dates.push({iso,kw:/有效期|失效|到期|EXP|exp/.test(near)});
@@ -309,15 +313,23 @@ function applyOcr(text,target){
   if(valid.length){const kw=valid.filter(x=>x.kw);const pool=kw.length?kw:valid;
     pool.sort((a,b)=>a.iso<b.iso?-1:1);setIfEmpty('f_expiry',pool[pool.length-1].iso,'有效期')}
   // 规格
-  const specM=norm.match(/\d+(?:\.\d+)?\s*(?:mg|g|ml|μg|ug|iu|IU|%|克|毫克|毫升)\s*(?:[×xX*]\s*\d+\s*(?:片|粒|支|瓶|袋|丸|贴|板)?)?/)
+  const specM=norm.match(/\d+(?:\.\d+)?\s*(?:mg|m9|mq|g|ml|m1|mI|μg|ug|iu|IU|%|克|毫克|毫升)\s*(?:[×xX*]\s*\d+\s*(?:片|粒|支|瓶|袋|丸|贴|板)?)?/)
     ||norm.match(/\d+\s*(?:片|粒|支|袋|丸)\s*\/\s*(?:盒|瓶|板)/);
   if(specM)setIfEmpty('f_spec',specM[0].replace(/\s+/g,''),'规格');
   // 药名：含剂型词的行
   if(target==='photo'){
     const forms=/(片|胶囊|颗粒|口服液|软膏|乳膏|滴眼液|滴鼻液|丸|散|贴|喷雾|注射液|糖浆|含片|栓|膏|酊|露|冲剂)/;
-    const lines=text.split(/\n/).map(l=>l.replace(/\s+/g,'').trim()).filter(l=>l.length>=3&&l.length<=24);
-    const cand=lines.find(l=>forms.test(l)&&/[一-龥]{2,}/.test(l)&&!/用法|用量|有效期|生产|批准|国药准字|规格|贮藏|成分|适应症|功能主治/.test(l));
-    if(cand)setIfEmpty('f_name',cand.replace(/^[^\u4e00-\u9fa5A-Za-z]+/,''),'药名');
+    const rawLines=text.split(/\n/).map(l=>l.replace(/\s+/g,'').trim()).filter(Boolean);
+    const joined=[];let buf='';
+    for(const l of rawLines){if(l.length===1){buf+=l}else{if(buf){joined.push(buf);buf=''}joined.push(l)}}
+    if(buf)joined.push(buf);
+    const lines=joined.filter(l=>l.length>=3&&l.length<=40);
+    const bad=/用法|用量|有效期|生产|批准|国药准字|规格|贮藏|成分|适应症|功能主治|有限公司|药业|制药|说明书|注意事项|不良反应|禁忌|包装|批号/;
+    let cand=lines.find(l=>forms.test(l)&&/[一-龥]{2,}/.test(l)&&!bad.test(l));
+    if(!cand)cand=lines.slice(0,8).find(l=>l.length>=4&&l.length<=20&&/[一-龥]{4,}/.test(l)&&!bad.test(l)&&!/^\d/.test(l));
+    if(cand){let nm=cand.replace(/^[^\u4e00-\u9fa5A-Za-z]+/,'');
+      const fm=nm.match(/^[\u4e00-\u9fa5A-Za-z0-9]{2,20}?(?:胶囊|颗粒|口服液|软膏|乳膏|滴眼液|滴鼻液|注射液|糖浆|含片|喷雾|冲剂|片|丸|散|贴|栓|膏|酊|露)/);
+      if(fm)nm=fm[0];setIfEmpty('f_name',nm,'药名')}
   }
   // 用法用量
   const useM=norm.match(/(?:口服[，,]?)?\s*(?:一次|每次)\s*[\d一二三四五六七八九十半.]+\s*(?:片|粒|丸|袋|支|ml|毫升|滴|喷|贴)?\s*[，,]?\s*(?:一日|每日|每天)\s*[\d一二三四五六七八九十]+\s*次(?:[，,]?\s*(?:饭前|饭后|空腹|睡前|餐前|餐后|温水送服|口服))?/)
@@ -393,7 +405,7 @@ function renderSettings(){
   <div class="card"><b>💾 备份与迁移</b>
   <div class="sub" style="margin:6px 0 10px">导出 JSON 备份（含照片），可发给家人导入，或换手机时迁移。导入会与现有数据合并（以最后修改时间为准）。</div>
   <div class="row"><button class="ghost" onclick="exportData()">导出备份</button><button class="ghost" onclick="importData()">导入备份</button></div></div>
-  <div class="card"><b>ℹ️ 关于</b><div class="sub" style="margin-top:6px">家庭药箱 v1.2 · 数据存手机本地，配置同步后存到自家服务器。拍照可离线识别药名、规格、有效期并预填，请核对后保存。</div></div>`;
+  <div class="card"><b>ℹ️ 关于</b><div class="sub" style="margin-top:6px">家庭药箱 v1.3 · 数据存手机本地，配置同步后存到自家服务器。拍照可离线识别药名、规格、有效期并预填，请核对后保存。</div></div>`;
 }
 function saveSettings(){
   settings.serverUrl=document.getElementById('s_url').value.trim().replace(/\/+$/,'');
