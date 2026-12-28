@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>家庭药箱</title>
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;font-family:sans-serif;background:#f4f6f5;color:#1c2b26;font-size:17px}
+header{background:#0e7a5f;color:#fff;padding:14px 16px;position:sticky;top:0;z-index:5}
+header h1{margin:0;font-size:22px}
+#syncBar{font-size:14px;opacity:.92;margin-top:3px}
+main{padding:12px 12px 90px;max-width:720px;margin:auto}
+.card{background:#fff;border-radius:14px;padding:14px;margin-bottom:12px;box-shadow:0 1px 4px rgba(0,0,0,.08)}
+.alert{border-left:6px solid #d97706}.alert.red{border-left-color:#dc2626}
+button{font-size:17px;border:0;border-radius:10px;padding:11px 16px;background:#0e7a5f;color:#fff;cursor:pointer}
+button.ghost{background:#e6efec;color:#0e5c48}button.danger{background:#dc2626}button.small{padding:7px 12px;font-size:15px}
+input,select,textarea{width:100%;font-size:17px;padding:11px;border:1px solid #cbd5d1;border-radius:10px;margin:5px 0 13px;background:#fff}
+label{font-size:15px;color:#475b54;font-weight:600}
+.row{display:flex;gap:10px}.row>*{flex:1}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0}
+.chip{padding:7px 13px;border-radius:999px;background:#e6efec;font-size:15px;cursor:pointer}
+.chip.on{background:#0e7a5f;color:#fff}
+.med{display:flex;gap:12px;align-items:flex-start}
+.thumb{width:64px;height:64px;border-radius:10px;object-fit:cover;background:#e6efec;flex:none}
+.med h3{margin:0 0 4px;font-size:19px}.sub{color:#5b6f67;font-size:15px;line-height:1.45}
+.tag{display:inline-block;padding:2px 8px;border-radius:999px;background:#e6efec;font-size:13px;margin-right:5px}
+.tag.warn{background:#fef3c7;color:#92400e}.tag.bad{background:#fee2e2;color:#991b1b}.tag.ok{background:#dcfce7;color:#166534}
+nav{position:fixed;bottom:0;left:0;right:0;background:#fff;border-top:1px solid #dde5e1;display:flex;z-index:5}
+nav button{flex:1;background:none;color:#5b6f67;border-radius:0;padding:13px 0;font-size:16px}
+nav button.on{color:#0e7a5f;font-weight:700}
+.fab{position:fixed;right:18px;bottom:78px;width:60px;height:60px;border-radius:50%;font-size:30px;box-shadow:0 4px 14px rgba(0,0,0,.25);z-index:6}
+.modal{position:fixed;inset:0;background:#f4f6f5;z-index:10;overflow:auto;padding:14px}
+.modal h2{margin:4px 0 14px}
+.photos{display:flex;gap:12px}.photoBox{flex:1;text-align:center}
+.photoBox img{width:100%;height:140px;object-fit:cover;border-radius:12px;background:#e6efec}
+.empty{text-align:center;color:#7a8b83;padding:36px 10px;line-height:1.7}
+.dose{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid #eef2f0}
+.dose:last-child{border-bottom:0}.grow{flex:1}
+#imgView{position:fixed;inset:0;background:rgba(0,0,0,.92);z-index:20;display:none;align-items:center;justify-content:center}
+#imgView img{max-width:100%;max-height:100%}
+.switch{display:flex;align-items:center;gap:10px;margin:6px 0 14px}.switch input{width:26px;height:26px;margin:0}
+</style></head><body>
+<header><h1>💊 家庭药箱</h1><div id="syncBar">本地使用</div></header>
+<main id="view"></main>
+<button class="fab" id="fab" onclick="editMed()">＋</button>
+<nav>
+<button id="tab-home" class="on" onclick="showTab('home')">药箱</button>
+<button id="tab-members" onclick="showTab('members')">家人</button>
+<button id="tab-settings" onclick="showTab('settings')">设置</button>
+</nav>
+<div id="imgView" onclick="this.style.display='none'"><img id="imgViewImg"></div>
+<div id="modal"></div>
+<input type="file" id="filePick" accept="image/*" style="display:none">
+<script>
+const CATS=['感冒发热','止痛','肠胃','外用','慢病','儿童','急救','老人慢特病常用药','其他'];
+const CHRONIC='老人慢特病常用药';
+let db=load('medbox_db',{medicines:[],members:[],doseLogs:[]});
+let settings=load('medbox_settings',{serverUrl:'https://your-domain.example.com',familyCode:'',lastSync:0,syncMsg:''});
+let tab='home',filter={q:'',member:'',cat:'',status:''};
+function load(k,d){try{return JSON.parse(localStorage.getItem(k))||d}catch(e){return d}}
+function save(){localStorage.setItem('medbox_db',JSON.stringify(db));localStorage.setItem('medbox_settings',JSON.stringify(settings));scheduleReminders();queueSync()}
+function uid(){return Date.now().toString(36)+Math.random().toString(36).slice(2,9)}
+function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+function todayStr(d=new Date()){return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')}
+function parseDate(s){if(!s)return null;const[a,b,c]=s.split('-').map(Number);return new Date(a,b-1,c)}
+function daysBetween(a,b){return Math.round((parseDate(b)-parseDate(a))/864e5)}
+function addDays(s,n){const d=parseDate(s);d.setDate(d.getDate()+n);return todayStr(d)}
+function fmtDate(s){if(!s)return'';const d=parseDate(s);return d.getFullYear()+'年'+(d.getMonth()+1)+'月'+d.getDate()+'日'}
+const alive=a=>a.filter(x=>!x.deleted);
+const meds=()=>alive(db.medicines),members=()=>alive(db.members),logs=()=>alive(db.doseLogs);
+function memberName(id){if(!id||id==='all')return'全家共用';const m=members().find(x=>x.id===id);return m?m.name:'全家共用'}
+function isChronic(m){return m.category===CHRONIC||m.isChronic}
+function chronicInfo(m){
+  const perDay=(+m.doseAmount||0)*(+m.dailyTimes||0);
+  if(!perDay||!m.startDate||m.startQty==null||m.startQty==='')return null;
+  const elapsed=Math.max(0,daysBetween(m.startDate,todayStr()));
+  const remain=Math.max(0,Math.round((+m.startQty-perDay*elapsed)*100)/100);
+  const runout=addDays(m.startDate,Math.ceil(+m.startQty/perDay));
+  return{remain,runout,daysLeft:daysBetween(todayStr(),runout),perDay};
+}
+function lowStock(m){
+  if(isChronic(m))return false;
+  if((+m.qty||0)<=0)return true;
+  if(m.lowStockLine!==''&&m.lowStockLine!=null&&+m.qty<=+m.lowStockLine)return true;
+  const perDay=(+m.doseAmount||0)*((m.doseTimes||[]).length);
+  return perDay>0&&(+m.qty)/perDay<=7;
+}
+function expiryState(m){
+  if(!m.expiry)return null;const d=daysBetween(todayStr(),m.expiry);
+  if(d<0)return{cls:'bad',txt:'已过期'};if(d<=30)return{cls:'warn',txt:d===0?'今天过期':d+'天后过期'};
+  return{cls:'ok',txt:'有效期 '+fmtDate(m.expiry)};
+}
+function showTab(t){tab=t;document.querySelectorAll('nav button').forEach(b=>b.classList.remove('on'));document.getElementById('tab-'+t).classList.add('on');document.getElementById('fab').style.display=t==='home'?'':'none';render()}
+function render(){updateSyncBar();if(tab==='home')renderHome();else if(tab==='members')renderMembers();else renderSettings()}
+function updateSyncBar(){
+  const el=document.getElementById('syncBar');
+  if(!settings.familyCode)el.textContent='本地使用 · 未配置家庭同步（设置里填写）';
+  else if(settings.syncMsg)el.textContent=settings.syncMsg;
+  else el.textContent=settings.lastSync?'已同步 '+new Date(settings.lastSync).toLocaleString('zh-CN'):'已配置同步，尚未同步';
+}
+function renderHome(){
+  const list=meds().slice().sort((a,b)=>(a.expiry||'9999')<(b.expiry||'9999')?-1:1);
+  const expiring=list.filter(m=>m.expiry&&daysBetween(todayStr(),m.expiry)<=30);
+  const low=list.filter(lowStock);
+  const refill=list.filter(m=>{const c=isChronic(m)&&chronicInfo(m);return c&&c.daysLeft<=5});
+  let h='';
+  if(expiring.length)h+=`<div class="card alert ${expiring.some(m=>daysBetween(todayStr(),m.expiry)<0)?'red':''}" onclick="setStatus('expiring')"><b>⚠️ ${expiring.length} 种药已过期或 30 天内过期</b><div class="sub">点这里只看这些</div></div>`;
+  if(refill.length)h+=`<div class="card alert red" onclick="setStatus('refill')"><b>🏥 ${refill.length} 种慢特病药需挂号开药</b><div class="sub">预计 5 天内用完，点这里只看这些</div></div>`;
+  if(low.length)h+=`<div class="card alert" onclick="setStatus('low')"><b>📦 ${low.length} 种药库存不足</b><div class="sub">点这里只看这些</div></div>`;
+  h+=todayDosesHtml();
+  h+=`<div class="card"><input placeholder="🔍 搜索药名" value="${esc(filter.q)}" oninput="filter.q=this.value;renderList()">
+  <div class="chips"><span class="chip ${!filter.member?'on':''}" onclick="filter.member='';render()">全部家人</span>
+  ${members().map(m=>`<span class="chip ${filter.member===m.id?'on':''}" onclick="filter.member='${m.id}';render()">${esc(m.name)}</span>`).join('')}
+  <span class="chip ${filter.member==='all'?'on':''}" onclick="filter.member='all';render()">全家共用</span></div>
+  <div class="chips"><span class="chip ${!filter.cat?'on':''}" onclick="filter.cat='';render()">全部分类</span>
+  ${CATS.map(c=>`<span class="chip ${filter.cat===c?'on':''}" onclick="filter.cat='${c}';render()">${c}</span>`).join('')}</div>
+  ${filter.status?`<button class="ghost small" onclick="filter.status='';render()">✕ 清除状态筛选</button>`:''}
+  </div><div id="medList"></div>`;
+  document.getElementById('view').innerHTML=h;renderList();
+}
+function setStatus(s){filter.status=s;render()}
+function filteredMeds(){
+  return meds().filter(m=>{
+    if(filter.q&&!(m.name||'').includes(filter.q))return false;
+    if(filter.member&&((m.memberId||'all')!==filter.member))return false;
+    if(filter.cat&&m.category!==filter.cat)return false;
+    if(filter.status==='expiring'&&!(m.expiry&&daysBetween(todayStr(),m.expiry)<=30))return false;
+    if(filter.status==='low'&&!lowStock(m))return false;
+    if(filter.status==='refill'){const c=isChronic(m)&&chronicInfo(m);if(!(c&&c.daysLeft<=5))return false}
+    return true;
+  }).sort((a,b)=>(a.expiry||'9999')<(b.expiry||'9999')?-1:1);
+}
+function renderList(){
+  const el=document.getElementById('medList');if(!el)return;
+  const list=filteredMeds();
+  if(!list.length){el.innerHTML='<div class="empty">还没有药品<br>点右下角 ＋ 添加第一种药</div>';return}
+  el.innerHTML=list.map(m=>{
+    const ex=expiryState(m),c=isChronic(m)?chronicInfo(m):null;
+    let qtyHtml;
+    if(isChronic(m))qtyHtml=c?`预计剩余 <b>${c.remain}${esc(m.unit||'')}</b> · ${fmtDate(c.runout)}用完${c.daysLeft<=5?'，请提前挂号开药':''}`:'请在详情里填起算日期和数量';
+    else qtyHtml=`剩余 <b>${m.qty??''}${esc(m.unit||'')}</b>${lowStock(m)?' · <span style="color:#b45309">库存不足</span>':''}`;
+    return `<div class="card med" onclick="editMed('${m.id}')">
+    ${m.photo?`<img class="thumb" src="${m.photo}">`:'<div class="thumb" style="display:flex;align-items:center;justify-content:center;font-size:30px">💊</div>'}
+    <div class="grow"><h3>${esc(m.name)} ${m.prescription?'<span class="tag ok">有处方</span>':''}</h3>
+    <div class="sub"><span class="tag">${esc(m.category||'其他')}</span><span class="tag">${esc(memberName(m.memberId))}</span>${ex?`<span class="tag ${ex.cls}">${ex.txt}</span>`:''}<br>
+    ${m.spec?esc(m.spec)+' · ':''}${qtyHtml}${m.usage?'<br>'+esc(m.usage):''}</div></div></div>`;
+  }).join('');
+}
+function todayDosesHtml(){
+  const t=todayStr();let rows=[];
+  for(const m of meds()){
+    if(isChronic(m))continue;
+    for(const time of (m.doseTimes||[])){
+      const log=logs().find(l=>l.medId===m.id&&l.date===t&&l.time===time);
+      rows.push({m,time,log});
+    }
+  }
+  rows.sort((a,b)=>a.time<b.time?-1:1);
+  let h='<div class="card"><b>🕘 今日服药</b>';
+  if(!rows.length)h+='<div class="sub" style="margin-top:6px">没有设服药时间的药。在药品详情里设置每次用量和服药时间后，这里会出现打卡清单。慢特病常用药不用打卡。</div>';
+  h+=rows.map(({m,time,log})=>`<div class="dose"><div class="grow"><b>${time}</b> ${esc(m.name)} <span class="sub">${esc(memberName(m.memberId))} · 每次${m.doseAmount||1}${esc(m.unit||'')}</span>
+    ${log?`<div class="sub">${log.status==='done'?'✅ 已服药':'⏭️ 已跳过'}</div>`:''}</div>
+    ${log?`<button class="ghost small" onclick="undoDose('${log.id}')">撤销</button>`
+      :`<button class="small" onclick="doDose('${m.id}','${time}','done')">打卡</button><button class="ghost small" onclick="doDose('${m.id}','${time}','skipped')">跳过</button>`}
+    </div>`).join('');
+  const since=addDays(t,-6);
+  const recent=logs().filter(l=>l.date>=since).sort((a,b)=>(b.date+b.time).localeCompare(a.date+a.time)).slice(0,30);
+  if(recent.length)h+='<details style="margin-top:10px"><summary>近 7 天记录</summary>'+recent.map(l=>{
+    const m=meds().find(x=>x.id===l.medId);return `<div class="sub" style="padding:4px 0">${fmtDate(l.date)} ${l.time} ${esc(m?m.name:'（已删除）')} ${l.status==='done'?'✅ 已服药':'⏭️ 已跳过'}</div>`}).join('')+'</details>';
+  return h+'</div>';
+}
+function doDose(medId,time,status){
+  const m=db.medicines.find(x=>x.id===medId);if(!m||isChronic(m))return;
+  db.doseLogs.push({id:uid(),medId,date:todayStr(),time,status,updatedAt:Date.now()});
+  if(status==='done'){m.qty=Math.max(0,Math.round(((+m.qty||0)-(+m.doseAmount||1))*100)/100);m.updatedAt=Date.now()}
+  save();render();
+}
+function undoDose(logId){
+  const l=db.doseLogs.find(x=>x.id===logId);if(!l)return;
+  if(l.status==='done'){const m=db.medicines.find(x=>x.id===l.medId);if(m){m.qty=Math.round(((+m.qty||0)+(+m.doseAmount||1))*100)/100;m.updatedAt=Date.now()}}
+  l.deleted=true;l.updatedAt=Date.now();save();render();
+}
+let editing=null;
+function editMed(id){
+  editing=id?JSON.parse(JSON.stringify(db.medicines.find(m=>m.id===id))):
+    {id:uid(),name:'',spec:'',usage:'',expiry:'',category:'感冒发热',qty:'',unit:'片',memberId:'all',photo:'',prescription:'',doseAmount:1,doseTimes:[],lowStockLine:'',dailyTimes:1,startDate:todayStr(),startQty:''};
+  const m=editing,chronic=isChronic(m);
+  document.getElementById('modal').innerHTML=`<div class="modal"><h2>${id?'药品详情':'添加药品'}</h2>
+  <div class="photos">
+    <div class="photoBox"><label>药品照片</label><br>${m.photo?`<img src="${m.photo}" onclick="viewImg(editing.photo)">`:'<img alt="">'}
+    <div class="row" style="margin-top:8px"><button class="ghost small" onclick="pickPhoto('photo')">拍照/相册</button>${m.photo?'<button class="ghost small" onclick="editing.photo=\'\';editMedRefresh()">移除</button>':''}</div></div>
+    <div class="photoBox"><label>处方图片</label><br>${m.prescription?`<img src="${m.prescription}" onclick="viewImg(editing.prescription)">`:'<img alt="">'}
+    <div class="row" style="margin-top:8px"><button class="ghost small" onclick="pickPhoto('prescription')">拍照/相册</button>${m.prescription?'<button class="ghost small" onclick="editing.prescription=\'\';editMedRefresh()">移除</button>':''}</div></div>
+  </div>
+  <label>药名 *</label><input id="f_name" value="${esc(m.name)}" placeholder="如：布洛芬缓释胶囊">
+  <div class="row"><div><label>规格</label><input id="f_spec" value="${esc(m.spec)}" placeholder="如：0.3g×20粒"></div>
+  <div><label>有效期</label><input id="f_expiry" type="date" value="${esc(m.expiry)}"></div></div>
+  <label>用法用量</label><textarea id="f_usage" rows="2" placeholder="如：一次1粒，一日2次，饭后服">${esc(m.usage)}</textarea>
+  <div class="row"><div><label>分类</label><select id="f_category" onchange="onCatChange()">${CATS.map(c=>`<option ${m.category===c?'selected':''}>${c}</option>`).join('')}</select></div>
+  <div><label>用药人员</label><select id="f_member"><option value="all" ${(!m.memberId||m.memberId==='all')?'selected':''}>全家共用</option>
+  ${members().map(x=>`<option value="${x.id}" ${m.memberId===x.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div></div>
+  <div id="normalFields" style="display:${chronic?'none':''}">
+    <div class="row"><div><label>剩余数量</label><input id="f_qty" type="number" step="any" value="${m.qty??''}"></div>
+    <div><label>单位</label><input id="f_unit" value="${esc(m.unit||'片')}"></div></div>
+    <div class="row"><div><label>每次用量</label><input id="f_doseAmount" type="number" step="any" value="${m.doseAmount??1}"></div>
+    <div><label>库存提醒线（低于提醒）</label><input id="f_low" type="number" step="any" value="${m.lowStockLine??''}" placeholder="可不填"></div></div>
+    <label>每天服药时间（打卡用，可多选）</label>
+    <div class="chips" id="doseChips">${['08:00','12:00','18:00','21:00'].map(t=>`<span class="chip ${(m.doseTimes||[]).includes(t)?'on':''}" data-t="${t}" onclick="this.classList.toggle('on')">${t}</span>`).join('')}</div>
+    <label>自定义时间（可选，如 07:30）</label><input id="f_customTime" type="time" value="${(m.doseTimes||[]).find(t=>!['08:00','12:00','18:00','21:00'].includes(t))||''}">
+  </div>
+  <div id="chronicFields" style="display:${chronic?'':'none'}">
+    <div class="card alert"><b>老人慢特病常用药：不用打卡</b><div class="sub">按处方用量和日期自动推算剩余，预计用完前 5 天提醒挂号开药。</div></div>
+    <div class="row"><div><label>每次用量</label><input id="f_c_doseAmount" type="number" step="any" value="${m.doseAmount??1}"></div>
+    <div><label>每日次数</label><input id="f_dailyTimes" type="number" step="1" value="${m.dailyTimes??1}"></div>
+    <div><label>单位</label><input id="f_c_unit" value="${esc(m.unit||'片')}"></div></div>
+    <div class="row"><div><label>起算日期（开药/开始服用日）</label><input id="f_startDate" type="date" value="${esc(m.startDate||todayStr())}"></div>
+    <div><label>起算时数量</label><input id="f_startQty" type="number" step="any" value="${m.startQty??''}"></div></div>
+    <div id="chronicPreview" class="sub"></div>
+  </div>
+  <div class="row" style="margin-top:16px"><button class="ghost" onclick="closeModal()">取消</button><button onclick="saveMed()">保存</button></div>
+  ${id?'<button class="danger" style="width:100%;margin-top:12px" onclick="deleteMed()">删除这味药</button>':''}
+  <div style="height:30px"></div></div>`;
+  updateChronicPreview();
+  ['f_c_doseAmount','f_dailyTimes','f_startDate','f_startQty'].forEach(i=>{const e=document.getElementById(i);if(e)e.oninput=updateChronicPreview});
+}
+function editMedRefresh(){
+  const g=i=>{const e=document.getElementById(i);return e?e.value.trim():''};
+  const keep=editing;
+  keep.name=g('f_name');keep.spec=g('f_spec');keep.expiry=g('f_expiry');keep.usage=g('f_usage');
+  keep.category=g('f_category');keep.memberId=g('f_member');
+  keep.qty=g('f_qty')===''?keep.qty:+g('f_qty');keep.unit=g('f_unit')||g('f_c_unit')||keep.unit;
+  keep.doseAmount=+(g('f_c_doseAmount')||g('f_doseAmount'))||keep.doseAmount;
+  keep.lowStockLine=g('f_low')===''? '':+g('f_low');
+  keep.dailyTimes=+g('f_dailyTimes')||keep.dailyTimes;keep.startDate=g('f_startDate')||keep.startDate;
+  keep.startQty=g('f_startQty')===''?keep.startQty:+g('f_startQty');
+  keep.doseTimes=[...document.querySelectorAll('#doseChips .chip.on')].map(c=>c.dataset.t);
+  const isNew=!db.medicines.some(m=>m.id===keep.id&&!m.deleted);
+  editMed(isNew?null:keep.id);
+  // editMed 会按已存数据重建表单，这里把未保存修改覆盖回去
+  editing=keep;
+  const set=(i,v)=>{const e=document.getElementById(i);if(e&&v!=null)e.value=v};
+  set('f_name',keep.name);set('f_spec',keep.spec);set('f_expiry',keep.expiry);set('f_usage',keep.usage);
+  set('f_category',keep.category);set('f_member',keep.memberId);set('f_qty',keep.qty);set('f_unit',keep.unit);
+  set('f_c_unit',keep.unit);set('f_doseAmount',keep.doseAmount);set('f_c_doseAmount',keep.doseAmount);
+  set('f_low',keep.lowStockLine);set('f_dailyTimes',keep.dailyTimes);set('f_startDate',keep.startDate);set('f_startQty',keep.startQty);
+  onCatChange();
+  document.querySelectorAll('.photoBox img')[0].src=keep.photo||'';
+  document.querySelectorAll('.photoBox img')[1].src=keep.prescription||'';
+}
+function onCatChange(){
+  const c=document.getElementById('f_category').value===CHRONIC;
+  document.getElementById('normalFields').style.display=c?'none':'';
+  document.getElementById('chronicFields').style.display=c?'':'none';updateChronicPreview();
+}
+function updateChronicPreview(){
+  const el=document.getElementById('chronicPreview');if(!el)return;
+  const tmp={doseAmount:+document.getElementById('f_c_doseAmount').value,dailyTimes:+document.getElementById('f_dailyTimes').value,
+    startDate:document.getElementById('f_startDate').value,startQty:document.getElementById('f_startQty').value,category:CHRONIC};
+  const c=chronicInfo(tmp);
+  el.textContent=c?`按此推算：预计剩余 ${c.remain}，${fmtDate(c.runout)} 用完，${fmtDate(addDays(c.runout,-5))} 起提醒挂号开药。`:'填好每次用量、每日次数、起算日期和起算数量后，这里会显示推算结果。';
+}
+function viewImg(src){if(!src)return;document.getElementById('imgViewImg').src=src;document.getElementById('imgView').style.display='flex'}
+let photoTarget=null;
+function pickPhoto(target){
+  photoTarget=target;
+  const inp=document.getElementById('filePick');inp.value='';inp.click();
+}
+document.getElementById('filePick').addEventListener('change',e=>{
+  const f=e.target.files[0];if(!f||!editing)return;
+  const img=new Image(),url=URL.createObjectURL(f);
+  img.onload=()=>{
+    const max=1280,scale=Math.min(1,max/Math.max(img.width,img.height));
+    const cv=document.createElement('canvas');cv.width=Math.round(img.width*scale);cv.height=Math.round(img.height*scale);
+    cv.getContext('2d').drawImage(img,0,0,cv.width,cv.height);
+    editing[photoTarget]=cv.toDataURL('image/jpeg',0.82);URL.revokeObjectURL(url);editMedRefresh();
+  };
+  img.src=url;
+});
+function closeModal(){document.getElementById('modal').innerHTML='';editing=null}
+function saveMed(){
+  const g=i=>document.getElementById(i).value.trim();
+  const m=editing;m.name=g('f_name');
+  if(!m.name){alert('请填药名');return}
+  m.spec=g('f_spec');m.expiry=g('f_expiry');m.usage=g('f_usage');m.category=g('f_category');m.memberId=g('f_member');
+  m.isChronic=m.category===CHRONIC;
+  if(m.isChronic){
+    m.doseAmount=+g('f_c_doseAmount')||0;m.dailyTimes=+g('f_dailyTimes')||0;m.unit=g('f_c_unit')||'片';
+    m.startDate=g('f_startDate');m.startQty=g('f_startQty')===''? '':+g('f_startQty');m.doseTimes=[];
+    if(!m.doseAmount||!m.dailyTimes||!m.startDate||m.startQty===''){alert('慢特病常用药请填每次用量、每日次数、起算日期和起算数量');return}
+  }else{
+    m.qty=g('f_qty')===''?0:+g('f_qty');m.unit=g('f_unit')||'片';m.doseAmount=+g('f_doseAmount')||1;
+    m.lowStockLine=g('f_low')===''? '':+g('f_low');
+    m.doseTimes=[...document.querySelectorAll('#doseChips .chip.on')].map(c=>c.dataset.t);
+    const ct=g('f_customTime');if(ct&&!m.doseTimes.includes(ct))m.doseTimes.push(ct);
+    m.doseTimes.sort();
+  }
+  m.updatedAt=Date.now();delete m.deleted;
+  const i=db.medicines.findIndex(x=>x.id===m.id);
+  if(i>=0)db.medicines[i]=m;else db.medicines.push(m);
+  save();closeModal();render();
+}
+function deleteMed(){
+  if(!confirm('确定删除「'+editing.name+'」吗？'))return;
+  const m=db.medicines.find(x=>x.id===editing.id);
+  if(m){m.deleted=true;m.updatedAt=Date.now()}
+  save();closeModal();render();
+}
+function renderMembers(){
+  const list=members();
+  document.getElementById('view').innerHTML=`<div class="card"><b>👨‍👩‍👧 家人成员</b>
+  <div class="sub" style="margin:6px 0 10px">药品可以指定给某位家人，或全家共用。</div>
+  ${list.length?list.map(m=>`<div class="dose"><span style="width:18px;height:18px;border-radius:50%;background:${esc(m.color||'#0e7a5f')};display:inline-block"></span>
+    <div class="grow"><b>${esc(m.name)}</b> <span class="sub">${meds().filter(x=>x.memberId===m.id).length} 种药</span></div>
+    <button class="ghost small" onclick="renameMember('${m.id}')">改名</button>
+    <button class="ghost small" onclick="deleteMember('${m.id}')">删除</button></div>`).join(''):'<div class="empty">还没有成员</div>'}
+  <div class="row" style="margin-top:12px"><input id="newMember" placeholder="新成员名字，如：爸爸" style="margin:0"><button onclick="addMember()">添加</button></div></div>`;
+}
+const COLORS=['#0e7a5f','#2563eb','#db2777','#d97706','#7c3aed','#0891b2'];
+function addMember(){
+  const name=document.getElementById('newMember').value.trim();if(!name)return;
+  db.members.push({id:uid(),name,color:COLORS[members().length%COLORS.length],updatedAt:Date.now()});
+  save();render();
+}
+function renameMember(id){
+  const m=db.members.find(x=>x.id===id);const name=prompt('改名',m.name);
+  if(name&&name.trim()){m.name=name.trim();m.updatedAt=Date.now();save();render()}
+}
+function deleteMember(id){
+  const m=db.members.find(x=>x.id===id);
+  if(!confirm('删除成员「'+m.name+'」？其药品会变成全家共用。'))return;
+  m.deleted=true;m.updatedAt=Date.now();
+  db.medicines.forEach(x=>{if(x.memberId===id&&!x.deleted){x.memberId='all';x.updatedAt=Date.now()}});
+  save();render();
+}
+function renderSettings(){
+  document.getElementById('view').innerHTML=`
+  <div class="card"><b>🔄 家庭同步</b>
+  <div class="sub" style="margin:6px 0 10px">全家人填同一个服务器地址和家庭码，药品、成员、打卡和照片就会同步到同一份数据。不填也能本地使用。</div>
+  <label>服务器地址</label><input id="s_url" value="${esc(settings.serverUrl)}" placeholder="https://your-domain.example.com">
+  <label>家庭码（全家人填同一个，至少 8 位）</label><input id="s_code" value="${esc(settings.familyCode)}" placeholder="向家人要这个码">
+  <div class="row"><button class="ghost" onclick="saveSettings()">保存设置</button><button onclick="saveSettings();syncNow(true)">立即同步</button></div>
+  <div class="sub" style="margin-top:10px" id="syncDetail">${esc(settings.syncMsg||(settings.lastSync?'上次同步：'+new Date(settings.lastSync).toLocaleString('zh-CN'):'尚未同步'))}</div></div>
+  <div class="card"><b>🔔 提醒通知</b><div class="sub" style="margin-top:6px">过期（提前 30 天、7 天和当天）、库存不足、慢特病挂号开药（预计用完前 5 天起）会在上午 9 点左右发手机通知。请在系统弹窗时允许通知；若没收到，检查系统设置里本应用的通知权限。</div></div>
+  <div class="card"><b>💾 备份与迁移</b>
+  <div class="sub" style="margin:6px 0 10px">导出 JSON 备份（含照片），可发给家人导入，或换手机时迁移。导入会与现有数据合并（以最后修改时间为准）。</div>
+  <div class="row"><button class="ghost" onclick="exportData()">导出备份</button><button class="ghost" onclick="importData()">导入备份</button></div></div>
+  <div class="card"><b>ℹ️ 关于</b><div class="sub" style="margin-top:6px">家庭药箱 v1.0 · 数据存手机本地，配置同步后存到自家服务器。第一版拍照存图后手动填写，不做自动识别。</div></div>`;
+}
+function saveSettings(){
+  settings.serverUrl=document.getElementById('s_url').value.trim().replace(/\/+$/,'');
+  settings.familyCode=document.getElementById('s_code').value.trim();
+  localStorage.setItem('medbox_settings',JSON.stringify(settings));updateSyncBar();
+}
+function mergeList(a,b){
+  const map=new Map();
+  for(const r of [...(a||[]),...(b||[])]){if(!r||!r.id)continue;const o=map.get(r.id);if(!o||(r.updatedAt||0)>=(o.updatedAt||0))map.set(r.id,r)}
+  return[...map.values()];
+}
+function mergeDb(other){
+  db={medicines:mergeList(db.medicines,other.medicines),members:mergeList(db.members,other.members),doseLogs:mergeList(db.doseLogs,other.doseLogs)};
+}
+let syncTimer=null,syncing=false;
+function queueSync(){if(!settings.familyCode)return;clearTimeout(syncTimer);syncTimer=setTimeout(()=>syncNow(false),1500)}
+async function syncNow(manual){
+  if(!settings.familyCode){if(manual)alert('先填写家庭码');return}
+  if(syncing)return;syncing=true;
+  settings.syncMsg='同步中…';updateSyncBar();
+  try{
+    const resp=await fetch(settings.serverUrl+'/api/sync',{method:'POST',
+      headers:{'Content-Type':'application/json','X-Family-Code':settings.familyCode},
+      body:JSON.stringify({familyCode:settings.familyCode,data:db})});
+    const j=await resp.json().catch(()=>({}));
+    if(!resp.ok||!j.ok)throw new Error(j.error||('服务器返回 '+resp.status));
+    mergeDb(j.data);
+    localStorage.setItem('medbox_db',JSON.stringify(db));
+    settings.lastSync=Date.now();settings.syncMsg='已同步 '+new Date().toLocaleString('zh-CN');
+    scheduleReminders();render();
+  }catch(e){
+    settings.syncMsg='同步失败：'+e.message+'（数据已存本地，稍后自动重试）';updateSyncBar();
+    const d=document.getElementById('syncDetail');if(d)d.textContent=settings.syncMsg;
+    if(manual)alert(settings.syncMsg);
+  }finally{
+    syncing=false;localStorage.setItem('medbox_settings',JSON.stringify(settings));updateSyncBar();
+  }
+}
+function exportData(){
+  const json=JSON.stringify({app:'family-medicine-box',version:1,exportedAt:new Date().toISOString(),data:db},null,1);
+  if(window.AndroidBridge&&AndroidBridge.exportData)AndroidBridge.exportData(json);
+  else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([json],{type:'application/json'}));a.download='家庭药箱备份.json';a.click()}
+}
+function importData(){
+  if(window.AndroidBridge&&AndroidBridge.importData)AndroidBridge.importData();
+  else alert('请在 App 里使用导入');
+}
+window.onImportData=function(text){
+  try{
+    const j=JSON.parse(text);const data=j.data||j;
+    if(!data.medicines)throw new Error('不是家庭药箱备份文件');
+    mergeDb(data);save();render();alert('导入完成');
+  }catch(e){alert('导入失败：'+e.message)}
+};
+function computeReminders(){
+  const out=[],t=todayStr();
+  const push=(date,title,body)=>{if(date>=t)out.push({date,title,body})};
+  for(const m of meds()){
+    if(m.expiry){
+      push(addDays(m.expiry,-30),'药品临近过期',m.name+' 将于 '+fmtDate(m.expiry)+' 过期');
+      push(addDays(m.expiry,-7),'药品临近过期',m.name+' 将于 '+fmtDate(m.expiry)+' 过期');
+      push(m.expiry,'药品今天过期',m.name+' 今天过期，请处理');
+      if(daysBetween(t,m.expiry)<0)push(addDays(t,1),'药品已过期',m.name+' 已于 '+fmtDate(m.expiry)+' 过期，请处理');
+    }
+    if(isChronic(m)){
+      const c=chronicInfo(m);
+      if(c){
+        push(addDays(c.runout,-5),'慢特病药需挂号开药',m.name+' 预计 '+fmtDate(c.runout)+' 用完，请提前挂号开药');
+        push(addDays(c.runout,-2),'慢特病药需挂号开药',m.name+' 预计 '+fmtDate(c.runout)+' 用完，请尽快挂号开药');
+        if(c.daysLeft<=5&&c.daysLeft>=-30)push(addDays(t,1),'慢特病药需挂号开药',m.name+' 预计剩余 '+c.remain+(m.unit||'')+'，请挂号开药');
+      }
+    }else if(lowStock(m)){
+      push(addDays(t,1),'药品库存不足',m.name+' 剩余 '+(m.qty??0)+(m.unit||'')+'，请及时补充');
+      push(addDays(t,8),'药品库存不足',m.name+' 剩余 '+(m.qty??0)+(m.unit||'')+'，请及时补充');
+    }
+  }
+  return out;
+}
+function scheduleReminders(){
+  try{if(window.AndroidBridge&&AndroidBridge.scheduleReminders)AndroidBridge.scheduleReminders(JSON.stringify(computeReminders()))}catch(e){}
+}
+render();scheduleReminders();
+if(settings.familyCode)setTimeout(()=>syncNow(false),800);
+</script></body></html>
