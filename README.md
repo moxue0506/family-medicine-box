@@ -34,5 +34,9 @@ KEYSTORE_PASSWORD=你的签名密码 bash build.sh
 
 ## 说明
 
-- 第一版无拍照自动识别（拍照存图后手动填写）；提醒为手机本地通知。
+- 拍照离线 OCR 预填（见下）；提醒为手机本地通知。
 - 数据只存在你自己的服务器上，不经过任何第三方。
+
+## 离线 OCR（v1.2 起）
+
+拍照/选图后用 Tesseract（Tesseract4Android 4.9.0，JitPack）+ chi_sim 中文模型离线识别，预填药名、规格、有效期、用法用量（只填空字段，需人工核对）。构建前把 AAR 放到 `deps/tesseract4android-4.9.0.aar`（https://jitpack.io/cz/adaptech/tesseract4android/tesseract4android/4.9.0/tesseract4android-4.9.0.aar）。
