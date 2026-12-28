@@ -1,0 +1,9 @@
+keystore/
+toolchain/
+build/
+*.apk
+*.jks
+data/
+family-code.txt
+*.json
+!app/**/*.json
