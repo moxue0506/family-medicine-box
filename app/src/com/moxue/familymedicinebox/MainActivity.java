@@ -17,6 +17,10 @@ import android.webkit.WebViewClient;
 import android.widget.Toast;
 
 import org.json.JSONObject;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.util.Base64;
+import com.googlecode.tesseract.android.TessBaseAPI;
 
 import java.io.File;
 import java.io.InputStream;
@@ -31,6 +35,59 @@ public class MainActivity extends Activity {
     private static final int REQ_FILE = 1, REQ_EXPORT = 2, REQ_IMPORT = 3, REQ_NOTIF = 4;
 
     public class Bridge {
+        @JavascriptInterface
+        public String storeGet(String key) {
+            try {
+                File f = new File(getFilesDir(), key + ".json");
+                if (!f.exists()) return "";
+                return new String(java.nio.file.Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
+            } catch (Exception e) { return ""; }
+        }
+        @JavascriptInterface
+        public boolean storeSet(String key, String value) {
+            try {
+                File tmp = new File(getFilesDir(), key + ".tmp");
+                java.nio.file.Files.write(tmp.toPath(), value.getBytes(StandardCharsets.UTF_8));
+                return tmp.renameTo(new File(getFilesDir(), key + ".json"));
+            } catch (Exception e) { return false; }
+        }
+        @JavascriptInterface
+        public void recognize(final String base64, final String callbackId) {
+            new Thread(() -> {
+                String text = "";
+                try {
+                    String b64 = base64;
+                    int comma = b64.indexOf(',');
+                    if (comma >= 0) b64 = b64.substring(comma + 1);
+                    byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
+                    Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                    if (bmp != null) {
+                        File dir = new File(getFilesDir(), "tessdata");
+                        if (!dir.exists()) dir.mkdirs();
+                        File model = new File(dir, "chi_sim.traineddata");
+                        if (!model.exists() || model.length() == 0) {
+                            try (InputStream in = getAssets().open("tessdata/chi_sim.traineddata");
+                                 OutputStream out = new java.io.FileOutputStream(model)) {
+                                byte[] buf = new byte[8192]; int n;
+                                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                            }
+                        }
+                        TessBaseAPI api = new TessBaseAPI();
+                        if (api.init(getFilesDir().getAbsolutePath(), "chi_sim")) {
+                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
+                            api.setImage(bmp);
+                            String t = api.getUTF8Text();
+                            if (t != null) text = t;
+                            api.recycle();
+                        }
+                        bmp.recycle();
+                    }
+                } catch (Exception e) { text = ""; }
+                final String result = text;
+                runOnUiThread(() -> web.evaluateJavascript(
+                    "window.onOcrResult(" + JSONObject.quote(callbackId) + "," + JSONObject.quote(result) + ")", null));
+            }).start();
+        }
         @JavascriptInterface
         public void scheduleReminders(String json) {
             ReminderScheduler.saveAndSchedule(MainActivity.this, json);
