@@ -46,10 +46,10 @@ fi
 mkdir -p ~/workspace/your_files
 $BT/apksigner sign --ks "$ROOT/keystore/medicine-box.jks" \
   --ks-pass pass:${KEYSTORE_PASSWORD:-change-me} --key-pass pass:${KEYSTORE_PASSWORD:-change-me} \
-  --out "$OUT/family-medicine-box-v1.2.apk" "$OUT/aligned.apk"
-cp "$OUT/family-medicine-box-v1.2.apk" ~/workspace/your_files/家庭药箱-v1.2.apk
+  --out "$OUT/family-medicine-box-v1.3.apk" "$OUT/aligned.apk"
+cp "$OUT/family-medicine-box-v1.3.apk" ~/workspace/your_files/家庭药箱-v1.3.apk
 
 echo "== 验证 =="
-$BT/apksigner verify --verbose "$OUT/family-medicine-box-v1.2.apk" | head -5
-$BT/aapt2 dump badging "$OUT/family-medicine-box-v1.2.apk" | head -8
-ls -lh ~/workspace/your_files/家庭药箱-v1.2.apk
+$BT/apksigner verify --verbose "$OUT/family-medicine-box-v1.3.apk" | head -5
+$BT/aapt2 dump badging "$OUT/family-medicine-box-v1.3.apk" | head -8
+ls -lh ~/workspace/your_files/家庭药箱-v1.3.apk
