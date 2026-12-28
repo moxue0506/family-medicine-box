@@ -19,6 +19,11 @@ import android.widget.Toast;
 import org.json.JSONObject;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Matrix;
+import android.graphics.Paint;
 import android.util.Base64;
 import com.googlecode.tesseract.android.TessBaseAPI;
 
@@ -51,6 +56,39 @@ public class MainActivity extends Activity {
                 return tmp.renameTo(new File(getFilesDir(), key + ".json"));
             } catch (Exception e) { return false; }
         }
+        private Bitmap preprocess(Bitmap src) {
+            int maxSide = Math.max(src.getWidth(), src.getHeight());
+            float scale = 2000f / maxSide;
+            int w = Math.max(1, Math.round(src.getWidth() * scale));
+            int h = Math.max(1, Math.round(src.getHeight() * scale));
+            Bitmap scaled = Bitmap.createScaledBitmap(src, w, h, true);
+            Bitmap out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(out);
+            Paint paint = new Paint();
+            // 灰度化 + 对比度拉伸（1.4 倍，亮度偏移 -30）
+            ColorMatrix gray = new ColorMatrix();
+            gray.setSaturation(0);
+            ColorMatrix contrast = new ColorMatrix(new float[]{
+                1.4f,0,0,0,-30, 0,1.4f,0,0,-30, 0,0,1.4f,0,-30, 0,0,0,1,0});
+            contrast.preConcat(gray);
+            paint.setColorFilter(new ColorMatrixColorFilter(contrast));
+            canvas.drawBitmap(scaled, 0, 0, paint);
+            if (scaled != src) scaled.recycle();
+            return out;
+        }
+        private Bitmap rotate(Bitmap src, float degrees) {
+            Matrix m = new Matrix();
+            m.postRotate(degrees);
+            return Bitmap.createBitmap(src, 0, 0, src.getWidth(), src.getHeight(), m, true);
+        }
+        private String ocrOnce(TessBaseAPI api, Bitmap bmp, int psm) {
+            try {
+                api.setPageSegMode(psm);
+                api.setImage(bmp);
+                String t = api.getUTF8Text();
+                return t == null ? "" : t.trim();
+            } catch (Exception e) { return ""; }
+        }
         @JavascriptInterface
         public void recognize(final String base64, final String callbackId) {
             new Thread(() -> {
@@ -61,28 +99,44 @@ public class MainActivity extends Activity {
                     if (comma >= 0) b64 = b64.substring(comma + 1);
                     byte[] bytes = Base64.decode(b64, Base64.DEFAULT);
                     Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                    if (bmp != null) {
-                        File dir = new File(getFilesDir(), "tessdata");
-                        if (!dir.exists()) dir.mkdirs();
-                        File model = new File(dir, "chi_sim.traineddata");
+                    if (bmp == null) throw new Exception("图片解码失败");
+                    File dir = new File(getFilesDir(), "tessdata");
+                    if (!dir.exists()) dir.mkdirs();
+                    for (String lang : new String[]{"chi_sim", "eng"}) {
+                        File model = new File(dir, lang + ".traineddata");
                         if (!model.exists() || model.length() == 0) {
-                            try (InputStream in = getAssets().open("tessdata/chi_sim.traineddata");
+                            try (InputStream in = getAssets().open("tessdata/" + lang + ".traineddata");
                                  OutputStream out = new java.io.FileOutputStream(model)) {
                                 byte[] buf = new byte[8192]; int n;
                                 while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                             }
                         }
-                        TessBaseAPI api = new TessBaseAPI();
-                        if (api.init(getFilesDir().getAbsolutePath(), "chi_sim")) {
-                            api.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO);
-                            api.setImage(bmp);
-                            String t = api.getUTF8Text();
-                            if (t != null) text = t;
-                            api.recycle();
-                        }
-                        bmp.recycle();
                     }
-                } catch (Exception e) { text = ""; }
+                    TessBaseAPI api = new TessBaseAPI();
+                    if (!api.init(getFilesDir().getAbsolutePath(), "chi_sim+eng")) {
+                        api.recycle();
+                        throw new Exception("识别引擎初始化失败");
+                    }
+                    Bitmap pre = preprocess(bmp);
+                    StringBuilder sb = new StringBuilder();
+                    // 原图：AUTO 与 SPARSE 取文字更多者
+                    String a = ocrOnce(api, pre, TessBaseAPI.PageSegMode.PSM_AUTO);
+                    String b = ocrOnce(api, pre, TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                    sb.append(a.length() >= b.length() ? a : b);
+                    // 竖排药名：顺/逆时针 90° 各识别一次，合并
+                    for (float deg : new float[]{90f, -90f}) {
+                        Bitmap rot = rotate(pre, deg);
+                        String t = ocrOnce(api, rot, TessBaseAPI.PageSegMode.PSM_SPARSE_TEXT);
+                        if (!t.isEmpty()) sb.append("\n").append(t);
+                        rot.recycle();
+                    }
+                    api.recycle();
+                    pre.recycle();
+                    bmp.recycle();
+                    text = sb.toString().trim();
+                } catch (Exception e) {
+                    text = "__OCR_ERROR__:" + (e.getMessage() == null ? e.toString() : e.getMessage());
+                }
                 final String result = text;
                 runOnUiThread(() -> web.evaluateJavascript(
                     "window.onOcrResult(" + JSONObject.quote(callbackId) + "," + JSONObject.quote(result) + ")", null));
