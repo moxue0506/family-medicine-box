@@ -291,21 +291,10 @@ async function fetchRecognize(engine,target,timeoutMs){
     return data;
   }finally{clearTimeout(timer)}
 }
-function applyFields(f,target){
-  const filled=[];if(!f)return filled;
-  const setIfEmpty=(fid,val,label)=>{const e=document.getElementById(fid);if(e&&val&&!e.value.trim()){e.value=val;filled.push(label)}};
-  if(target==='photo')setIfEmpty('f_name',f.name,'药名');
-  setIfEmpty('f_spec',f.spec,'规格');
-  setIfEmpty('f_usage',f.usage,'用法用量');
-  if(f.expiry&&/^\d{4}-\d{2}-\d{2}$/.test(f.expiry))setIfEmpty('f_expiry',f.expiry,'有效期');
-  const cat=document.getElementById('f_category');
-  if(cat&&f.category&&CATS.includes(f.category)&&cat.value!==f.category){cat.value=f.category;onCatChange();filled.push('分类')}
-  return filled;
-}
 async function startOcr(target){
   const st=document.getElementById('ocrStatus');
   const id='ocr'+(++ocrSeq);ocrPending[id]=target;
-  const engine=settings.recognizeEngine||'server';
+  const engine=settings.recognizeEngine==='offline'?'offline':'server';
   const offline=()=>{
     if(!window.AndroidBridge||!AndroidBridge.recognize){if(st)st.textContent='识别不可用，请手动填写。';delete ocrPending[id];return}
     if(st)st.textContent='🔍 正在手机离线识别照片文字…';
@@ -320,19 +309,6 @@ async function startOcr(target){
   if(engine==='offline'){offline();return}
   if(!settings.serverUrl||!settings.familyCode){
     if(st)st.textContent='未配置服务器/家庭码，改用离线识别…';offline();return;
-  }
-  if(engine==='qwen'){
-    if(st)st.textContent='🔍 正在千问视觉识别…';
-    try{
-      const data=await fetchRecognize('qwen',target,65000);
-      const filled=applyFields(data.fields,target);
-      delete ocrPending[id];
-      if(st)st.textContent=filled.length?('✅ 已千问识别预填：'+filled.join('、')+'，请核对。'):'千问未识别到可用信息，请手动填写或换服务器识别。';
-      return;
-    }catch(e){
-      if(st)st.textContent='千问识别失败（'+e.message+'），改用服务器识别…';
-      try{await serverRec();return}catch(e2){if(st)st.textContent='服务器识别也不可用（'+e2.message+'），改用离线识别…';offline();return}
-    }
   }
   try{await serverRec()}catch(e){
     if(st)st.textContent='服务器识别不可用（'+e.message+'），改用离线识别…';offline();
@@ -454,14 +430,14 @@ function renderSettings(){
   <div class="row"><button class="ghost" onclick="saveSettings()">保存设置</button><button onclick="saveSettings();syncNow(true)">立即同步</button></div>
   <div class="sub" style="margin-top:10px" id="syncDetail">${esc(settings.syncMsg||(settings.lastSync?'上次同步：'+new Date(settings.lastSync).toLocaleString('zh-CN'):'尚未同步'))}</div></div>
   <div class="card"><b>🔍 识别方式</b>
-  <div class="sub" style="margin:6px 0 10px">拍照后自动识别预填。服务器识别免费且在本机服务器完成；千问视觉效果更好，需服务器配置百炼密钥；离线识别不联网但准确率较低。所选方式失败时自动回退。</div>
-  ${[['server','服务器识别（默认）'],['qwen','千问视觉识别'],['offline','手机离线识别']].map(([v,l])=>`<label class="switch"><input type="radio" name="recEngine" value="${v}" ${(settings.recognizeEngine||'server')===v?'checked':''} onchange="saveEngine('${v}')">${l}</label>`).join('')}
+  <div class="sub" style="margin:6px 0 10px">拍照后自动识别预填。服务器识别免费且在自家服务器完成；离线识别不联网但准确率较低。服务器识别失败时自动回退离线。</div>
+  ${[['server','服务器识别（默认）'],['offline','手机离线识别']].map(([v,l])=>`<label class="switch"><input type="radio" name="recEngine" value="${v}" ${(settings.recognizeEngine==='offline'?'offline':'server')===v?'checked':''} onchange="saveEngine('${v}')">${l}</label>`).join('')}
   </div>
   <div class="card"><b>🔔 提醒通知</b><div class="sub" style="margin-top:6px">过期（提前 30 天、7 天和当天）、库存不足、慢特病挂号开药（预计用完前 5 天起）会在上午 9 点左右发手机通知。请在系统弹窗时允许通知；若没收到，检查系统设置里本应用的通知权限。</div></div>
   <div class="card"><b>💾 备份与迁移</b>
   <div class="sub" style="margin:6px 0 10px">导出 JSON 备份（含照片），可发给家人导入，或换手机时迁移。导入会与现有数据合并（以最后修改时间为准）。</div>
   <div class="row"><button class="ghost" onclick="exportData()">导出备份</button><button class="ghost" onclick="importData()">导入备份</button></div></div>
-  <div class="card"><b>ℹ️ 关于</b><div class="sub" style="margin-top:6px">家庭药箱 v1.5 · 数据存手机本地，配置同步后存到自家服务器。拍照识别可在设置里选服务器识别（默认）、千问视觉或手机离线，失败自动回退，请核对后保存。</div></div>`;
+  <div class="card"><b>ℹ️ 关于</b><div class="sub" style="margin-top:6px">家庭药箱 v1.6 · 数据存手机本地，配置同步后存到自家服务器。拍照识别默认走自家服务器，失败自动回退手机离线，请核对后保存。</div></div>`;
 }
 function saveEngine(v){settings.recognizeEngine=v;storeSet('medbox_settings',JSON.stringify(settings))}
 function saveSettings(){
