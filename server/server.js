@@ -2,6 +2,7 @@
 // 用法：FAMILY_CODES=你的家庭码 PORT=8787 node server.js
 // 数据按家庭码的 SHA-256 哈希分文件落盘到 DATA_DIR（默认 ./data），服务器上不保存家庭码明文。
 const http = require('http');
+const https = require('https');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -65,6 +66,46 @@ function send(res, code, obj) {
   res.end(body);
 }
 
+const CATS=['感冒发热','止痛','肠胃','外用','慢病','儿童','急救','老人慢特病常用药','其他'];
+function qwenKey(){
+  try{const k=fs.readFileSync('/opt/medicine-box-sync/dashscope-key.txt','utf8').trim();if(k)return k}catch{}
+  return (process.env.DASHSCOPE_API_KEY||'').trim();
+}
+function recognizeQwen(image,res){
+  const key=qwenKey();
+  if(!key)return send(res,503,{ok:false,engine:'qwen',error:'服务器未配置千问密钥'});
+  const model=process.env.QWEN_MODEL||'qwen-vl-plus';
+  const img=image.startsWith('data:')?image:'data:image/jpeg;base64,'+image;
+  const prompt='你是家庭药箱助手。看这张药品或处方照片，只返回一个 JSON 对象，不要解释、不要代码块。字段：{"name":"药名","spec":"规格如0.3g×20粒","usage":"用法用量如一次1粒，一日2次","expiry":"有效期YYYY-MM-DD，年月格式取月末","category":"从这些分类选一个：'+CATS.join('/')+'","quantity":"包装数量如20"}。看不清或没有的字段填空字符串。不要编造。';
+  const payload=JSON.stringify({model,messages:[{role:'user',content:[{type:'image_url',image_url:{url:img}},{type:'text',text:prompt}]}],temperature:0.1});
+  const endpoint=process.env.DASHSCOPE_BASE_URL||'https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions';
+  let u;try{u=new URL(endpoint)}catch{return send(res,500,{ok:false,engine:'qwen',error:'千问接口地址配置错误'})}
+  const lib=u.protocol==='http:'?http:https;
+  const r=lib.request(u,{method:'POST',timeout:60000,headers:{'Content-Type':'application/json','Authorization':'Bearer '+key,'Content-Length':Buffer.byteLength(payload)}},resp=>{
+    const cs=[];resp.on('data',c=>cs.push(c));
+    resp.on('end',()=>{
+      const raw=Buffer.concat(cs).toString('utf8');
+      let j;try{j=JSON.parse(raw)}catch{return send(res,502,{ok:false,engine:'qwen',error:'千问接口返回异常（HTTP '+resp.statusCode+'）'})}
+      if(resp.statusCode<200||resp.statusCode>=300){
+        const msg=(j.error&&(j.error.message||j.error.code))||j.message||('HTTP '+resp.statusCode);
+        return send(res,resp.statusCode,{ok:false,engine:'qwen',error:'千问识别失败：'+String(msg).slice(0,200)});
+      }
+      const text=String((((j.choices||[])[0]||{}).message||{}).content||'');
+      let fields={};
+      const m=text.match(/\{[\s\S]*\}/);
+      if(m){try{fields=JSON.parse(m[0])}catch{}}
+      const clean={};
+      for(const k of ['name','spec','usage','expiry','category','quantity'])clean[k]=fields[k]==null?'':String(fields[k]).trim();
+      if(clean.category&&!CATS.includes(clean.category))clean.category='';
+      if(clean.expiry&&!/^\d{4}-\d{2}-\d{2}$/.test(clean.expiry))clean.expiry='';
+      send(res,200,{ok:true,engine:'qwen',fields:clean,text});
+    });
+  });
+  r.on('error',e=>send(res,502,{ok:false,engine:'qwen',error:'千问接口连接失败：'+e.message}));
+  r.on('timeout',()=>{r.destroy();send(res,504,{ok:false,engine:'qwen',error:'千问识别超时'})});
+  r.end(payload);
+}
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (req.method === 'OPTIONS') return send(res, 204, {});
@@ -82,12 +123,15 @@ const server = http.createServer((req, res) => {
     if (ALLOW.length && !ALLOW.includes(code)) return send(res, 403, { ok: false, error: '家庭码不正确' });
     if (url.pathname === '/api/recognize') {
       if (!body.image) return send(res, 400, { ok: false, error: '缺少图片' });
+      const engine=String(body.engine||url.searchParams.get('engine')||'server').trim();
+      if(engine==='qwen')return recognizeQwen(String(body.image),res);
+      if(engine!=='server')return send(res,400,{ok:false,error:'未知识别引擎：'+engine});
       const payload = JSON.stringify({ image: body.image });
       const r = http.request(OCR_URL + '/recognize', { method: 'POST', timeout: 60000,
         headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } }, resp => {
         const cs = []; resp.on('data', c => cs.push(c));
         resp.on('end', () => {
-          try { send(res, resp.statusCode, JSON.parse(Buffer.concat(cs).toString('utf8'))); }
+          try { const j=JSON.parse(Buffer.concat(cs).toString('utf8')); j.engine='server'; send(res, resp.statusCode, j); }
           catch { send(res, 502, { ok: false, error: 'OCR 服务返回异常' }); }
         });
       });
